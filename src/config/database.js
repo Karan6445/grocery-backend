@@ -77,8 +77,8 @@ export async function connectDatabase(uri = env.mongoUri) {
 
   mongoose.set('strictQuery', true)
 
-  // Node.js on Windows sometimes defaults c-ares DNS to 127.0.0.1 which rejects mongodb+srv lookups
-  if (uri.startsWith('mongodb+srv://')) {
+  // Only apply public DNS fallback preemptively on local Windows machines, never on Vercel serverless
+  if (uri.startsWith('mongodb+srv://') && !env.isVercel) {
     if (process.env.DNS_SERVERS) {
       applyPublicDnsFallback(process.env.DNS_SERVERS)
     } else if (isLoopbackOnlyDns(dns.getServers())) {
@@ -88,7 +88,7 @@ export async function connectDatabase(uri = env.mongoUri) {
 
   const options = {
     maxPoolSize: env.isVercel ? 5 : 10,
-    serverSelectionTimeoutMS: 10000,
+    serverSelectionTimeoutMS: 8000,
     socketTimeoutMS: 45000,
     bufferCommands: false,
   }
@@ -100,6 +100,7 @@ export async function connectDatabase(uri = env.mongoUri) {
     } catch (err) {
       const isSrvDnsError =
         uri.startsWith('mongodb+srv://') &&
+        !env.isVercel &&
         /querySrv|ECONNREFUSED|ESERVFAIL|ETIMEOUT|ENOTFOUND/i.test(err.message)
 
       if (isSrvDnsError && !process.env.DNS_SERVERS) {

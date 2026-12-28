@@ -41,9 +41,10 @@ app.use(
       if (!origin) return callback(null, true)
       const clean = origin.replace(/\/+$/, '')
       const allowedExact = env.clientOrigins.includes(clean)
+      const allowedLocalhost = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean)
       const allowedPreview =
         env.allowVercelPreviews && /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(clean)
-      if (allowedExact || allowedPreview) {
+      if (allowedExact || allowedLocalhost || allowedPreview) {
         return callback(null, true)
       }
       return callback(new Error('Origin not allowed by CORS'))
