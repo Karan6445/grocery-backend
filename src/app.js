@@ -5,6 +5,7 @@ import morgan from 'morgan'
 import cookieParser from 'cookie-parser'
 import mongoose from 'mongoose'
 import { env } from './config/env.js'
+import { connectDatabase } from './config/database.js'
 import { apiLimiter } from './middleware/rateLimiter.js'
 import { sanitizeRequest } from './middleware/sanitize.js'
 import { notFound } from './middleware/notFound.js'
@@ -66,6 +67,18 @@ if (!env.isProd) {
 app.use(express.json({ limit: '1mb' }))
 app.use(express.urlencoded({ extended: true, limit: '1mb' }))
 app.use(cookieParser())
+
+// Connect MongoDB before processing API requests (skip CORS preflight)
+app.use(async (req, res, next) => {
+  if (req.method === 'OPTIONS') return next()
+  try {
+    await connectDatabase()
+    next()
+  } catch (error) {
+    console.error('[DB] Request connection failed:', error.message)
+    next(error)
+  }
+})
 
 // NoSQL injection key sanitization
 app.use(sanitizeRequest)
