@@ -13,11 +13,19 @@ if (fs.existsSync(envPath)) {
 
 const normalizeOrigin = (url = '') => url.trim().replace(/\/+$/, '')
 
-const parseOrigins = (raw = 'http://localhost:5173,http://localhost:3000') =>
-  raw
+const DEFAULT_ORIGINS = [
+  'http://localhost:5173',
+  'http://localhost:3000',
+  'https://grocery-frontend-murex.vercel.app',
+]
+
+const parseOrigins = (raw = '') => {
+  const configured = raw
     .split(',')
     .map(normalizeOrigin)
     .filter(Boolean)
+  return Array.from(new Set([...DEFAULT_ORIGINS, ...configured]))
+}
 
 const isVercel = process.env.VERCEL === '1'
 const isProd = process.env.NODE_ENV === 'production' || isVercel
