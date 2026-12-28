@@ -1,51 +1,63 @@
+
 import app from './app.js'
 import { env } from './config/env.js'
 import { connectDatabase, disconnectDatabase } from './config/database.js'
 
-const startServer = async () => {
-  await connectDatabase()
+// Vercel serverless deployment:
+// Export the Express app. Do not call app.listen().
+export default app
 
-  const server = app.listen(env.port, () => {
-    console.log(
-      `[SERVER] FreshMart backend running on http://localhost:${env.port} (${env.nodeEnv})`
-    )
-    console.log(`[SERVER] Health check: http://localhost:${env.port}/api/v1/health`)
-  })
-
-  server.on('error', async (err) => {
-    if (err.code === 'EADDRINUSE') {
-      console.error(
-        `[SERVER] Port ${env.port} is already in use. Stop the existing process on port ${env.port} or set a different PORT in backend/.env.`
-      )
-    } else {
-      console.error('[SERVER] Server error:', err.message)
-    }
+// Local development server only
+if (process.env.VERCEL !== '1') {
+  const startServer = async () => {
     try {
-      await disconnectDatabase()
-    } catch {
-      // Ignore disconnect errors on startup failure
-    }
-    process.exit(1)
-  })
+      await connectDatabase()
 
-  const shutdown = async (signal) => {
-    console.log(`\n[SERVER] ${signal} received. Closing server gracefully...`)
-    server.close(async () => {
-      try {
-        await disconnectDatabase()
-      } catch (err) {
-        console.error('[DB] Error closing MongoDB connection:', err.message)
+      const server = app.listen(env.port, () => {
+        console.log(
+          `[SERVER] FreshMart backend running on http://localhost:${env.port} (${env.nodeEnv})`
+        )
+
+        console.log(
+          `[SERVER] Health check: http://localhost:${env.port}/api/v1/health`
+        )
+      })
+
+      server.on('error', async (err) => {
+        console.error('[SERVER] Server error:', err.message)
+
+        try {
+          await disconnectDatabase()
+        } catch (error) {
+          console.error('[DB] Disconnect error:', error.message)
+        }
+
+        process.exit(1)
+      })
+
+      const shutdown = async (signal) => {
+        console.log(`[SERVER] ${signal} received. Shutting down...`)
+
+        server.close(async () => {
+          try {
+            await disconnectDatabase()
+          } catch (error) {
+            console.error('[DB] Disconnect error:', error.message)
+          }
+
+          console.log('[SERVER] HTTP server closed.')
+          process.exit(0)
+        })
       }
-      console.log('[SERVER] HTTP server closed.')
-      process.exit(0)
-    })
+
+      process.on('SIGINT', () => shutdown('SIGINT'))
+      process.on('SIGTERM', () => shutdown('SIGTERM'))
+
+    } catch (error) {
+      console.error('[STARTUP] Failed to start:', error.message)
+      process.exit(1)
+    }
   }
 
-  process.on('SIGINT', () => shutdown('SIGINT'))
-  process.on('SIGTERM', () => shutdown('SIGTERM'))
+  startServer()
 }
-
-startServer().catch((err) => {
-  console.error('[STARTUP] Failed to start FreshMart backend:', err.message)
-  process.exit(1)
-})

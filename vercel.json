@@ -1,15 +1,16 @@
+
 {
   "version": 2,
-  "functions": {
-    "api/index.js": {
-      "maxDuration": 15,
-      "includeFiles": "src/**"
-    }
-  },
-  "rewrites": [
+  "builds": [
     {
-      "source": "/(.*)",
-      "destination": "/api/index.js"
+      "src": "src/server.js",
+      "use": "@vercel/node"
+    }
+  ],
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "src/server.js"
     }
   ]
 }

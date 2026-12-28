@@ -1,32 +1,37 @@
+
 import dns from 'node:dns'
 import mongoose from 'mongoose'
 import { env } from './env.js'
 
-let listenersRegistered = false
-let pendingConnection = null
+// Reuse connection state across warm serverless invocations
+const globalCache = globalThis
 
-function isLoopbackOnlyDns(servers = []) {
-  if (!servers.length) return true
-  return servers.every(
-    (s) => s === '127.0.0.1' || s === '::1' || s.startsWith('127.')
-  )
+if (!globalCache.__freshmartMongoCache) {
+  globalCache.__freshmartMongoCache = {
+    connection: null,
+    promise: null,
+    listenersRegistered: false,
+  }
 }
+
+const cache = globalCache.__freshmartMongoCache
 
 function applyPublicDnsFallback(customServers) {
   const servers = customServers
-    ? customServers
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean)
+    ? customServers.split(',').map(s => s.trim()).filter(Boolean)
     : ['8.8.8.8', '1.1.1.1']
 
   dns.setServers(servers)
-  console.log(`[DB] Using DNS servers for MongoDB SRV lookup: ${servers.join(', ')}`)
+
+  console.log(
+    `[DB] Using DNS servers: ${servers.join(', ')}`
+  )
 }
 
 function registerConnectionListeners() {
-  if (listenersRegistered) return
-  listenersRegistered = true
+  if (cache.listenersRegistered) return
+
+  cache.listenersRegistered = true
 
   mongoose.connection.on('connected', () => {
     console.log(
@@ -34,98 +39,129 @@ function registerConnectionListeners() {
     )
   })
 
-  mongoose.connection.on('error', (err) => {
-    console.error('[DB] MongoDB connection error:', err.message)
+  mongoose.connection.on('error', err => {
+    console.error('[DB] MongoDB error:', err.message)
   })
 
   mongoose.connection.on('disconnected', () => {
-    console.warn('[DB] MongoDB disconnected.')
+    console.warn('[DB] MongoDB disconnected')
+    cache.connection = null
   })
 
   mongoose.connection.on('reconnected', () => {
-    console.log('[DB] MongoDB reconnected.')
+    console.log('[DB] MongoDB reconnected')
   })
 }
 
 export function validateMongoUri(uri = env.mongoUri) {
   if (!uri || !uri.trim()) {
-    throw new Error(
-      'MONGODB_URI is missing. Add your MongoDB Atlas connection string to backend/.env'
-    )
+    throw new Error('MONGODB_URI is missing in backend environment variables')
   }
+
   if (uri.includes('<') || uri.includes('>')) {
-    throw new Error(
-      'MONGODB_URI still contains placeholder values (<...>). Replace them with your real Atlas credentials, cluster hostname, and database name in backend/.env'
-    )
+    throw new Error('MONGODB_URI contains placeholder values')
   }
-  if (!uri.startsWith('mongodb://') && !uri.startsWith('mongodb+srv://')) {
-    throw new Error('MONGODB_URI must start with mongodb:// or mongodb+srv://')
+
+  if (
+    !uri.startsWith('mongodb://') &&
+    !uri.startsWith('mongodb+srv://')
+  ) {
+    throw new Error('Invalid MONGODB_URI format')
   }
 }
 
 export async function connectDatabase(uri = env.mongoUri) {
   validateMongoUri(uri)
+
   registerConnectionListeners()
 
+  // Existing active connection
   if (mongoose.connection.readyState === 1) {
-    return mongoose.connection
+    cache.connection = mongoose.connection
+    return cache.connection
   }
 
-  if (pendingConnection) {
-    return pendingConnection
+  // Existing connection attempt
+  if (cache.promise) {
+    return cache.promise
   }
 
   mongoose.set('strictQuery', true)
 
-  // Only apply public DNS fallback preemptively on local Windows machines, never on Vercel serverless
+  // Public DNS fallback only for local development
   if (uri.startsWith('mongodb+srv://') && !env.isVercel) {
     if (process.env.DNS_SERVERS) {
       applyPublicDnsFallback(process.env.DNS_SERVERS)
-    } else if (isLoopbackOnlyDns(dns.getServers())) {
-      applyPublicDnsFallback()
+    } else {
+      const servers = dns.getServers()
+
+      const loopbackOnly =
+        !servers.length ||
+        servers.every(s =>
+          s === '127.0.0.1' ||
+          s === '::1' ||
+          s.startsWith('127.')
+        )
+
+      if (loopbackOnly) {
+        applyPublicDnsFallback()
+      }
     }
   }
 
   const options = {
     maxPoolSize: env.isVercel ? 5 : 10,
-    serverSelectionTimeoutMS: 8000,
+    minPoolSize: 0,
+    serverSelectionTimeoutMS: 10000,
+    connectTimeoutMS: 10000,
     socketTimeoutMS: 45000,
     bufferCommands: false,
   }
 
-  pendingConnection = (async () => {
+  cache.promise = (async () => {
     try {
-      const conn = await mongoose.connect(uri, options)
-      return conn.connection
-    } catch (err) {
-      const isSrvDnsError =
-        uri.startsWith('mongodb+srv://') &&
-        !env.isVercel &&
-        /querySrv|ECONNREFUSED|ESERVFAIL|ETIMEOUT|ENOTFOUND/i.test(err.message)
+      const connection = await mongoose.connect(uri, options)
 
-      if (isSrvDnsError && !process.env.DNS_SERVERS) {
-        console.warn('[DB] SRV DNS lookup failed, retrying with public DNS (8.8.8.8, 1.1.1.1)...')
-        applyPublicDnsFallback()
-        const conn = await mongoose.connect(uri, options)
-        return conn.connection
-      }
+      cache.connection = connection.connection
 
-      if (/SSL alert number 80|ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR|not whitelisted|Could not connect to any servers/i.test(err.message)) {
+      console.log(
+        `[DB] Connection ready: ${mongoose.connection.name}`
+      )
+
+      return cache.connection
+
+    } catch (error) {
+      cache.connection = null
+
+      console.error(
+        '[DB] MongoDB connection failed:',
+        error.message
+      )
+
+      if (
+        /not whitelisted|Could not connect to any servers|SSL alert/i.test(
+          error.message
+        )
+      ) {
         console.error(
-          '[DB] Atlas rejected the TLS connection. Your current public IP address is likely NOT whitelisted in MongoDB Atlas -> Security -> Network Access.'
+          '[DB] Check MongoDB Atlas -> Security -> Network Access and verify your deployment IP access configuration.'
         )
       }
 
-      throw err
+      throw error
+
     } finally {
-      pendingConnection = null
+      cache.promise = null
     }
   })()
 
-  return pendingConnection
+  return cache.promise
 }
 
 export async function disconnectDatabase() {
+  cache.connection = null
+  cache.promise = null
+
   if (mongoose.connection.readyState !== 0) {
     await mongoose.connection.close()
   }
